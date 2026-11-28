@@ -30,10 +30,13 @@ class Fitter:
     PARAMS = {
         "VG":   ["sigma", "nu", "theta"],
         "CGMY": ["C", "G", "M", "Y"],
+        "CGMYSA": ["G", "M", "Y", "lam", "ybar", "eps", "y0"],
     }
     BOUNDS = {
         "VG":   ([0.01, 0.001, -1.0], [1.0, 5.0, 1.0]),
         "CGMY": ([1e-4, 0.5, 1.5, 0.01], [100.0, 100.0, 100.0, 1.9]),
+        "CGMYSA": ([0.5, 1.5, 0.01, 0.05, 1e-4, 0.01, 1e-4],
+                   [100.0, 100.0, 1.9, 30.0, 50.0, 10.0, 50.0]),
     }
     PENALTY = 1e3
 
@@ -64,6 +67,9 @@ class Fitter:
         if model == "CGMY":
             C, G, M, Y = params
             return M > 1 and abs(Y - 1) > 1e-6
+        if model == "CGMYSA":
+            G, M, Y = params[:3]
+            return M > 1 and abs(Y - 1) > 1e-6 and min(params[3:]) > 0
         return True
 
     def residuals(self, params, model: str, loss: str, data: pd.DataFrame = None):
@@ -80,10 +86,21 @@ class Fitter:
             return err*d["w"].to_numpy()
 
     @staticmethod
-    def starting_points(model: str, target_vol: float = 0.18):
+    def starting_points(model: str, target_vol: float = 0.18, base = None):
         if model == "VG":
             return [np.array([s, n, t]) for s in (0.12, 0.2)
                     for n in (0.1, 0.5) for t in (-0.3, -0.1)]
+        if model == "CGMYSA":
+            levels = base
+            starts = []
+            for b in levels:
+                lvl = b[-1]
+                for lam in (1.0, 4.0):
+                    for f in (0.5, 1.5):
+                        eps = f * np.sqrt(2 * lam * lvl)
+                        clock = [lam, lvl, eps, lvl]
+                        starts.append(np.array(list(b[:-1]) + clock))
+            return starts
         starts = []
         for Y in (0.2, 0.6, 0.9, 1.3):
             for G, M in ((5.0, 15.0), (10.0, 30.0)):
@@ -91,11 +108,11 @@ class Fitter:
                 starts.append(np.array([C, G, M, Y]))
         return starts
 
-    def fit(self, model: str, loss: str, data: pd.DataFrame = None, verbose: bool = True):
+    def fit(self, model: str, loss: str, data: pd.DataFrame = None, verbose: bool = True, base = None):
         lo, hi = self.BOUNDS[model]
         best = None
         t0 = time.time()
-        for x0 in self.starting_points(model):
+        for x0 in self.starting_points(model, base=base):
             x0 = np.clip(x0, np.array(lo) + 1e-8, np.array(hi) - 1e-8)
             res = least_squares(self.residuals, x0, bounds=(lo, hi), args=(model, loss, data),
                                 method="trf", x_scale="jac", diff_step=1e-4,
@@ -145,9 +162,13 @@ if __name__ == "__main__":
     fitter = Fitter(pricer, data, vega_floor=1.0)
 
     results, by_maturity = [], {}
-    for model in ("VG", "CGMY"):
+    cgmy_fits = []
+    for model in ("VG", "CGMY", "CGMYSA"):
         for loss in ("SSE", "VEGA"):
-            res = fitter.fit(model, loss)
+            res = fitter.fit(model, loss, base=cgmy_fits)
+            if model == "CGMY":
+                C, G, M, Y = res["x"]
+                cgmy_fits.append((G, M, Y, C))
             res.update(fitter.diagnostics(model, res["x"]))
             results.append(res)
             by_maturity[f"{model} {loss}"] = fitter.iv_rmse_by_maturity(model, res["x"])

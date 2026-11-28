@@ -8,6 +8,7 @@ STYLE = {
     "market": dict(color="#55534e", s=10, zorder=3, label="Market"),
     "VG":     dict(color="#2a78d6", lw=2.0, ls="-",  label="VG"),
     "CGMY":   dict(color="#eb6834", lw=2.0, ls="--", label="CGMY"),
+    "CGMYSA": dict(color="#55ac2f", lw=2.0, ls="--", label="CGMYSA")
 }
 
 
@@ -74,16 +75,16 @@ if __name__ == "__main__":
     rates = pd.read_csv("calibrated_parameters.csv", parse_dates=["maturity"])
     S = pd.read_excel("Data20191113.xlsx", header=None).iat[2, 6]
     pricer = FFTPricer(S=S,
-                           q=float(rates["calibrated_q"].iloc[0]),
-                           rates=dict(zip(rates["maturity"], rates["calibrated_r"])))
+                       q=float(rates["calibrated_q"].iloc[0]),
+                       rates=dict(zip(rates["maturity"], rates["calibrated_r"])))
     fitter = Fitter(pricer, data)
-
     res = pd.read_csv("calibration_results.csv")
-    sse = res[res["loss"] == "SSE"].set_index("model")
-    params = {
-        "VG":   tuple(sse.loc["VG", ["sigma", "nu", "theta"]]),
-        "CGMY": tuple(sse.loc["CGMY", ["C", "G", "M", "Y"]]),
-    }
-    print("SSE parameters:", {m: np.round(p, 4) for m, p in params.items()})
 
-    plot_smiles(fitter, params, "smiles_sse")
+    def fitted(models, loss):
+        rows = res[res["loss"] == loss].set_index("model")
+        return {m: tuple(rows.loc[m, Fitter.PARAMS[m]]) for m in models}
+
+    for loss in ("SSE", "VEGA"):
+        params = fitted(["VG", "CGMY", "CGMYSA"], loss)
+        print(f"{loss} parameters:", {m: np.round(p, 4) for m, p in params.items()})
+        plot_smiles(fitter, params, f"smiles_{loss.lower()}")

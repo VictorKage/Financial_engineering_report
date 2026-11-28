@@ -147,6 +147,6 @@ class MarketImpVol:
     
 if __name__ == "__main__":
     market_iv = MarketImpVol()
-    market_iv.plot_volatility_surface(interpolate=True, include_market_obs=False, forward_lm=False)
-    market_iv.save_ivdata()
+    market_iv.plot_volatility_surface(interpolate=True, include_market_obs=False, forward_lm=True)
+    # market_iv.save_ivdata()
 

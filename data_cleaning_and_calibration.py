@@ -143,10 +143,13 @@ class DataCleaner(InitialCleaner):
     
     def itm_removal(self, data: pd.DataFrame) -> pd.DataFrame:
         rows = data.shape[0]
-        data = data[~((data["cp_flag"] == "C") & (data["strike"] < self.params['close_price']))]
-        data = data[~((data["cp_flag"] == "P") & (data["strike"] > self.params['close_price']))]
-        new_rows = data.shape[0]
-        print(f"Removed {rows-new_rows} ITM")
+        S = self.params['close_price']
+        r = data["exdate"].map(self.r)
+        F = S * np.exp((r - self.q) * data["time_to_maturity"])
+        keep_call = (data["cp_flag"] == "C") & (data["strike"] >= F)
+        keep_put = (data["cp_flag"] == "P") & (data["strike"] < F)
+        data = data[keep_call | keep_put]
+        print(f"Removed {rows - data.shape[0]} ITM (relative to the forward)")
         return data
     
     def puts_to_calls(self, data: pd.DataFrame) -> pd.DataFrame:

@@ -28,10 +28,23 @@ class FFTPricer:
             return lambda u: self.levy_exp_vg(u, *params)
         elif model == "CGMY":
             return lambda u: self.levy_exp_cgmy(u, *params)
+        elif model == "CGMYSA":
+            G, M, Y = params[:3]
+            return lambda u: self.levy_exp_cgmy(u, 1.0, G, M, Y)
         elif model == "BS":
             (sigma,) = params
             return lambda u: -0.5 * sigma**2 * u**2
         raise ValueError("Model not found")
+
+    @staticmethod
+    def cir_laplace(z, T, lam, ybar, eps, y0):
+        g = np.sqrt(lam**2 - 2 * eps**2 * z + 0j)
+        x = 0.5 * g * T
+        e = np.exp(-2 * x)
+        log_w = x + np.log(0.5 * ((1 + lam / g) + (1 - lam / g) * e))
+        B = 2 * z * (1 - e) / (lam * (1 - e) + g * (1 + e))
+        A = lam**2 * ybar * T / eps**2 - 2 * lam * ybar / eps**2 * log_w
+        return np.exp(A + B * y0)
 
     def martingale_correction(self, model, params):
         psi = self.levy_exponent_chooser(model, params)
@@ -41,6 +54,10 @@ class FFTPricer:
     def characteristic_function_part(self, model, params, T):
         kappa_1 = self.martingale_correction(model, params)
         psi = self.levy_exponent_chooser(model, params)
+        if model == "CGMYSA":
+            lam, ybar, eps, y0 = params[3:7]
+            log_mean = np.real(np.log(self.cir_laplace(kappa_1, T, lam, ybar, eps, y0)))  # log E[e^{Z_T}]
+            return lambda u: self.cir_laplace(psi(u), T, lam, ybar, eps, y0) * np.exp(-1j * u * log_mean)
         return lambda u: np.exp(T * (psi(u) - 1j * u * kappa_1))
 
     def simpson_weights(self, N):
@@ -49,20 +66,39 @@ class FFTPricer:
         w[0] = self.eta / 3
         return w
     
+    def kappa(self, model: str, params, p: float) -> float:
+        """Cumulant generating function log E[exp(p X_1)] of the Levy part (real p)."""
+        return float(np.real(self.levy_exponent_chooser(model, params)(-1j * p)))
     # Største alpha med E[S_T^(1+alpha)] < inf.
-    @staticmethod
-    def alpha_max(model: str, params) -> float:
+    def alpha_max(self, model: str, params, T = None) -> float:
         if model == "VG":
             sigma, nu, theta = params
             return np.sqrt(theta**2 / sigma**4 + 2 / (sigma**2 * nu)) - theta / sigma**2 - 1
         elif model == "CGMY":
             C, G, M, Y = params
             return M - 1
+        elif model == "CGMYSA":
+            G, M, Y, lam, ybar, eps, y0 = params
+
+            def finite(a):
+                z = self.kappa(model, params, 1 + a)
+                if z <= lam**2 / (2 * eps**2):
+                    return True
+                g = np.sqrt(2 * eps**2 * z - lam**2)
+                return T < (2 / g) * (np.pi - np.arctan(g / lam))
+
+            lo, hi = 0.0, (M - 1) * (1 - 1e-9)
+            if finite(hi):
+                return hi
+            for _ in range(60):                              # bisection: finite(lo) is True
+                mid = 0.5 * (lo + hi)
+                lo, hi = (mid, hi) if finite(mid) else (lo, mid)
+            return lo
         return np.inf
 
     # den største mand Peter Carr siger de bruger 0.25 * bound
-    def choose_alpha(self, model: str, params, alpha: float = 1.5) -> float:
-        return min(alpha, 0.25 * self.alpha_max(model, params))
+    def choose_alpha(self, model: str, params, T: float = None, alpha: float = 1.5) -> float:
+        return min(alpha, 0.25 * self.alpha_max(model, params, T))
 
     def choose_N(self, cf, alpha: float) -> int:
         """Smallest power of 2 such that the truncation error at a = N*eta is below tol.
@@ -104,27 +140,13 @@ class FFTPricer:
 
     def price(self, model: str, params, data: pd.DataFrame) -> np.ndarray:
         """Model call prices for every row of data (columns exdate, strike, time_to_maturity)."""
-        alpha = self.choose_alpha(model, params)
         out = np.empty(len(data))
         for exdate, rows in data.groupby("exdate"):
             T = rows["time_to_maturity"].iloc[0]
+            alpha = self.choose_alpha(model, params, T)
             r = self.rates[exdate]
             k, c = self.carr_madan_fft(self.characteristic_function_part(model, params, T), T, r, alpha)
             keep = (k > -3) & (k < 3)                   # K/S0 between 0.05 and 20
-            spline = CubicSpline(k[keep], c[keep])
-            k_mkt = np.log(rows["strike"].to_numpy(float) / self.S)
-            out[data.index.get_indexer(rows.index)] = self.S * spline(k_mkt)
-        return out
-
-    def price(self, model: str, params, data: pd.DataFrame) -> np.ndarray:
-        alpha = self.choose_alpha(model, params)
-        out = np.empty(len(data))
-        for exdate, rows in data.groupby("exdate"):
-            T = rows["time_to_maturity"].iloc[0]
-            r = self.rates[exdate]
-            cf = self.characteristic_function_part(model, params, T)
-            k, c = self.carr_madan_fft(cf, T, r, alpha) # grid prices, S0 = 1
-            keep = (k > -3) & (k < 3) # K/S0 between 0.05 and 20
             spline = CubicSpline(k[keep], c[keep])
             k_mkt = np.log(rows["strike"].to_numpy(float) / self.S)
             out[data.index.get_indexer(rows.index)] = self.S * spline(k_mkt)
